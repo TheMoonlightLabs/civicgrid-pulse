@@ -41,3 +41,10 @@ test("POST /health returns 405", async () => {
 test("escapeXml escapes XML special characters", () => {
   assert.equal(escapeXml(`<a & "b">`), `&lt;a &amp; &quot;b&quot;&gt;`);
 });
+
+test("GET unknown endpoint returns 404 with error message", async () => {
+  const res = await worker.fetch(new Request("https://example.com/not-found-route"));
+  assert.equal(res.status, 404);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+});
