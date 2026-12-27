@@ -1,0 +1,22 @@
+{
+  "name": "civicgrid-pulse",
+  "version": "0.2.0",
+  "description": "Live civic infrastructure and grid intelligence API & Pi extension",
+  "main": "worker.js",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check worker.js && node --check extensions/civicgrid_pulse.mjs"
+  },
+  "keywords": [
+    "civicgrid",
+    "infrastructure",
+    "energy",
+    "weather",
+    "usgs",
+    "nws",
+    "rss"
+  ],
+  "author": "TheMoonlightLabs",
+  "license": "MIT"
+}
