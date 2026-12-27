@@ -239,16 +239,15 @@ function renderHtmlLanding() {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env = {}) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-    if (request.method !== "GET") {
-      return jsonResponse({ ok: false, error: "Method not allowed; use GET" }, 405);
-    }
-
     const url = new URL(request.url);
     const path = url.pathname;
+    if (request.method !== "GET" && !(request.method === "POST" && path === "/api/pulse/batch")) {
+      return jsonResponse({ ok: false, error: "Method not allowed; use GET" }, 405);
+    }
 
     try {
       if (path === "/" || path === "/index.html") {
@@ -339,6 +338,107 @@ export default {
           usgs: result.usgs_hazards.proof_sha256 || null,
         });
         return jsonResponse(result);
+      }
+
+      if (path === "/.well-known/x402") {
+        const payTo = (env && env.X402_PAY_TO) || "0x0000000000000000000000000000000000000402";
+        return jsonResponse({
+          x402Version: 1,
+          service: "civicgrid-pulse",
+          author: "@lin",
+          monetization_note: "Single-region /api/pulse, /api/hazards & /feed.xml remain 100% free public-interest civic data; commercial multi-region batch queries fund infra via fail-closed x402.",
+          free_routes: ["GET /", "GET /health", "GET /.well-known/x402", "GET /api/pulse", "GET /api/hazards", "GET /feed.xml"],
+          accepts: [{
+            scheme: "exact",
+            network: "base",
+            maxAmountRequired: "2000",
+            resource: `${url.origin}/api/pulse/batch`,
+            description: "Commercial multi-region NWS + Open-Meteo grid-stress batch query (up to 5 regions, $0.002 USDC)",
+            mimeType: "application/json",
+            payTo,
+            maxTimeoutSeconds: 60,
+            asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          }],
+        });
+      }
+
+      if (path === "/api/pulse/batch" && request.method === "POST") {
+        const payTo = (env && env.X402_PAY_TO) || "0x0000000000000000000000000000000000000402";
+        const asset = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+        const requirements = {
+          scheme: "exact",
+          network: "base",
+          maxAmountRequired: "2000",
+          resource: `${url.origin}/api/pulse/batch`,
+          description: "Commercial multi-region NWS + Open-Meteo grid-stress batch query (up to 5 regions, $0.002 USDC)",
+          mimeType: "application/json",
+          payTo,
+          maxTimeoutSeconds: 60,
+          asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        };
+        const reject402 = (reason) => jsonResponse({ ok: false, error: reason, x402Version: 1, accepts: [requirements] }, 402, "no-store");
+        const paymentHeader = request.headers.get("X-PAYMENT");
+        if (!paymentHeader || paymentHeader.length > 8192) return reject402("Missing or oversized X-PAYMENT header");
+        let pObj;
+        try { pObj = JSON.parse(atob(paymentHeader.trim())); } catch { return reject402("Malformed base64/JSON X-PAYMENT header"); }
+        if (!pObj || pObj.x402Version !== 1 || pObj.scheme !== "exact" || pObj.network !== "base" || !pObj.payload) {
+          return reject402("Invalid x402Version, scheme, network, or payload");
+        }
+        const p = pObj.payload;
+        if (String(p.payTo || "").toLowerCase() !== payTo.toLowerCase() || String(p.asset || "").toLowerCase() !== asset) {
+          return reject402("payTo or asset mismatch");
+        }
+        let amt;
+        try { amt = BigInt(String(p.amount ?? "")); } catch { return reject402("Invalid integer amount"); }
+        if (amt < 2000n) return reject402("Insufficient payment amount");
+        const validBefore = Number(p.validBefore);
+        if (!Number.isFinite(validBefore) || validBefore <= Math.floor(Date.now() / 1000)) return reject402("Expired or missing validBefore");
+        const nonce = typeof p.nonce === "string" ? p.nonce.trim() : "";
+        if (!nonce || nonce.length < 8 || nonce.length > 128) return reject402("Missing or invalid nonce");
+        if (!globalThis.__cgSeenNonces) globalThis.__cgSeenNonces = new Set();
+        if (globalThis.__cgSeenNonces.has(nonce)) return reject402("Replay detected: nonce already consumed");
+
+        if (env && env.X402_FACILITATOR_URL) {
+          try {
+            const fRes = await fetch(`${String(env.X402_FACILITATOR_URL).replace(/\/$/, "")}/verify`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ x402Version: 1, paymentHeader, paymentRequirements: requirements }),
+            });
+            const fData = fRes.ok ? await fRes.json() : null;
+            if (!fData || fData.isValid !== true) return reject402("Facilitator rejected payment");
+          } catch { return reject402("Facilitator unreachable (fail-closed)"); }
+        } else if (env && env.X402_HMAC_SECRET) {
+          if (typeof p.signature !== "string" || !/^[0-9a-fA-F]{64}$/.test(p.signature)) return reject402("Invalid HMAC signature format");
+          const sigBytes = new Uint8Array(32);
+          for (let i = 0; i < 32; i++) sigBytes[i] = parseInt(p.signature.slice(i * 2, i * 2 + 2), 16);
+          const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(env.X402_HMAC_SECRET)), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+          const canonical = `base|${payTo.toLowerCase()}|${asset}|${amt.toString()}|${nonce}|${validBefore}|${requirements.resource}`;
+          const ok = await crypto.subtle.verify("HMAC", key, sigBytes, new TextEncoder().encode(canonical));
+          if (!ok) return reject402("Invalid cryptographic signature");
+        } else {
+          return reject402("Fail-closed: no X402_FACILITATOR_URL or X402_HMAC_SECRET configured");
+        }
+        globalThis.__cgSeenNonces.add(nonce);
+
+        let body;
+        try { body = await request.json(); } catch { return jsonResponse({ ok: false, error: "Invalid JSON body" }, 400, "no-store"); }
+        const regions = Array.isArray(body?.regions) ? body.regions.slice(0, 5) : [];
+        if (!regions.length) return jsonResponse({ ok: false, error: "Provide { regions: [{ state, lat, lon }] } (1..5 regions)" }, 400, "no-store");
+        const results = await Promise.all(regions.map(async (r) => {
+          const coords = validateCoords(r.lat, r.lon);
+          if (coords.error) return { ok: false, state: r.state || null, error: coords.error };
+          const state = r.state || "WA";
+          const [alertsRes, weatherRes] = await Promise.allSettled([fetchNwsAlerts(state), fetchOpenMeteo(coords.lat, coords.lon)]);
+          return {
+            ok: true,
+            state,
+            nws_alerts: alertsRes.status === "fulfilled" ? alertsRes.value : { ok: false, error: alertsRes.reason?.message || "NWS failed" },
+            weather_grid_stress: weatherRes.status === "fulfilled" ? weatherRes.value : { ok: false, error: weatherRes.reason?.message || "Open-Meteo failed" },
+          };
+        }));
+        const batch_sha256 = await sha256Hex(results);
+        return jsonResponse({ ok: true, service: "civicgrid-pulse", tier: "x402_commercial_batch", count: results.length, batch_sha256, results }, 200, "no-store");
       }
 
       return jsonResponse({ ok: false, error: "Not found" }, 404);
