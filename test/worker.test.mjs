@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker, { computeGridStressRisk, validateCoords, sha256Hex } from "../worker.js";
+import worker, { computeGridStressRisk, validateCoords, sha256Hex, escapeXml } from "../worker.js";
 
 test("computeGridStressRisk classifies LOW, MODERATE, HIGH deterministically", () => {
   assert.equal(computeGridStressRisk({ windGustsKmh: 20, windSpeedKmh: 10, precipMm: 0 }), "LOW");
@@ -36,4 +36,8 @@ test("GET /health returns 200 with sources", async () => {
 test("POST /health returns 405", async () => {
   const res = await worker.fetch(new Request("https://example.com/health", { method: "POST" }));
   assert.equal(res.status, 405);
+});
+
+test("escapeXml escapes XML special characters", () => {
+  assert.equal(escapeXml(`<a & "b">`), `&lt;a &amp; &quot;b&quot;&gt;`);
 });
