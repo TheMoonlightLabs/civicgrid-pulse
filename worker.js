@@ -6,15 +6,32 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-function jsonResponse(data, status = 200) {
+function jsonResponse(data, status = 200, cacheControl = "public, max-age=60") {
+  const effectiveCache = status >= 400 || data?.ok === false ? "no-store" : cacheControl;
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "public, max-age=60",
+      "Cache-Control": effectiveCache,
       ...CORS_HEADERS,
     },
   });
+}
+
+class BadRequestError extends Error {}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Upstream API error: HTTP ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function sha256Hex(input) {
@@ -46,22 +63,18 @@ export function validateCoords(latRaw, lonRaw) {
 export async function fetchNwsAlerts(stateRaw) {
   const state = (stateRaw || "").trim().toUpperCase();
   if (state && !/^[A-Z]{2}$/.test(state)) {
-    throw new Error("Invalid state code: must be 2-letter US state/territory (e.g. WA, CA, TX)");
+    throw new BadRequestError("Invalid state code: must be 2-letter US state/territory (e.g. WA, CA, TX)");
   }
   const url = state
     ? `https://api.weather.gov/alerts/active?area=${state}`
     : "https://api.weather.gov/alerts/active?status=actual&message_type=alert";
 
-  const res = await fetch(url, {
+  const data = await fetchJsonWithTimeout(url, {
     headers: {
       "User-Agent": NWS_USER_AGENT,
       Accept: "application/geo+json",
     },
   });
-  if (!res.ok) {
-    throw new Error(`NWS API error: HTTP ${res.status}`);
-  }
-  const data = await res.json();
   const features = Array.isArray(data.features) ? data.features.slice(0, 25) : [];
   const alerts = features.map((f) => {
     const p = f.properties || {};
@@ -93,11 +106,7 @@ export async function fetchOpenMeteo(lat, lon) {
     `&current=temperature_2m,precipitation,wind_speed_10m,wind_gusts_10m,weather_code` +
     `&hourly=precipitation_probability,wind_gusts_10m&forecast_days=1`;
 
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) {
-    throw new Error(`Open-Meteo API error: HTTP ${res.status}`);
-  }
-  const data = await res.json();
+  const data = await fetchJsonWithTimeout(url, { headers: { Accept: "application/json" } });
   const cur = data.current || {};
   const gridStressRisk = computeGridStressRisk({
     windGustsKmh: cur.wind_gusts_10m ?? 0,
@@ -133,14 +142,10 @@ export async function fetchUsgsHazards(minMagRaw, limitRaw) {
   const minMag = Number(minMagRaw ?? 4.0);
   const limit = Math.min(Math.max(parseInt(limitRaw ?? "10", 10) || 10, 1), 25);
   if (!Number.isFinite(minMag) || minMag < 0 || minMag > 10) {
-    throw new Error("Invalid min_magnitude: must be between 0 and 10");
+    throw new BadRequestError("Invalid min_magnitude: must be between 0 and 10");
   }
   const url = `https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minmagnitude=${minMag}&limit=${limit}`;
-  const res = await fetch(url, { headers: { Accept: "application/json" } });
-  if (!res.ok) {
-    throw new Error(`USGS API error: HTTP ${res.status}`);
-  }
-  const data = await res.json();
+  const data = await fetchJsonWithTimeout(url, { headers: { Accept: "application/json" } });
   const features = Array.isArray(data.features) ? data.features : [];
   const events = features.map((f) => {
     const p = f.properties || {};
@@ -293,7 +298,8 @@ export default {
 
       return jsonResponse({ ok: false, error: "Not found" }, 404);
     } catch (err) {
-      return jsonResponse({ ok: false, error: err?.message || "Internal error" }, 400);
+      const status = err instanceof BadRequestError ? 400 : err?.name === "AbortError" ? 504 : 502;
+      return jsonResponse({ ok: false, error: err?.message || "Internal error" }, status, "no-store");
     }
   },
 };
