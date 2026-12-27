@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CivicGrid Pulse — Live Public-Interest Telemetry</title>
+  <style>
+    :root { --bg: #0b1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; --warn: #d29922; --high: #f85149; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; background: var(--bg); color: var(--text); line-height: 1.5; }
+    h1 { color: var(--accent); margin-bottom: 0.25rem; }
+    .sub { color: var(--muted); margin-top: 0; }
+    .controls { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 1rem 0; }
+    input, button { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; font-size: 0.95rem; }
+    button { background: #1f6feb; border-color: #1f6feb; cursor: pointer; font-weight: 600; }
+    button:hover { opacity: 0.9; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .pill { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .LOW { background: #23863633; color: var(--ok); }
+    .MODERATE { background: #9e6a0333; color: var(--warn); }
+    .HIGH { background: #da363333; color: var(--high); }
+    code { font-size: 0.82rem; color: #79c0ff; word-break: break-all; }
+    ul { padding-left: 1.1rem; margin: 0.5rem 0 0; }
+    li { margin-bottom: 0.4rem; }
+  </style>
+</head>
+<body>
+  <h1>CivicGrid Pulse</h1>
+  <p class="sub">Live US NWS Severe Weather Alerts, Open-Meteo Grid-Stress Risk &amp; USGS Seismic Hazards with SHA-256 provenance proofs.</p>
+  <div class="controls">
+    <input id="state" value="WA" maxlength="2" placeholder="State (e.g. WA)" style="width:90px" />
+    <input id="lat" value="47.6062" placeholder="Lat" style="width:110px" />
+    <input id="lon" value="-122.3321" placeholder="Lon" style="width:110px" />
+    <button id="loadBtn">Fetch Live Pulse</button>
+  </div>
+  <div id="status" class="sub">Loading live telemetry...</div>
+  <div id="out" class="grid"></div>
+  <script>
+    const API = "https://an-lin-civicgrid-pulse.moonlightlabs.workers.dev/api/pulse";
+    async function load() {
+      const state = document.getElementById("state").value.trim().toUpperCase() || "WA";
+      const lat = document.getElementById("lat").value.trim() || "47.6062";
+      const lon = document.getElementById("lon").value.trim() || "-122.3321";
+      const status = document.getElementById("status");
+      const out = document.getElementById("out");
+      status.textContent = "Querying live NWS, Open-Meteo & USGS APIs...";
+      try {
+        const res = await fetch(`${API}?state=${encodeURIComponent(state)}&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || "API error");
+        status.innerHTML = `Fetched at <b>${d.fetched_at}</b> • Provenance SHA-256: <code>${d.provenance_sha256}</code>`;
+        const w = d.weather_grid_stress || {};
+        const cur = w.current || {};
+        const alerts = (d.nws_alerts && d.nws_alerts.alerts) || [];
+        const quakes = (d.usgs_hazards && d.usgs_hazards.events) || [];
+        out.innerHTML = `
+          <div class="card">
+            <h3>Grid-Stress &amp; Weather</h3>
+            <p>Risk: <span class="pill ${w.grid_stress_risk || 'LOW'}">${w.grid_stress_risk || 'UNKNOWN'}</span></p>
+            <p>Temp: <b>${cur.temperature_c ?? '-'} °C</b> • Wind: <b>${cur.wind_speed_kmh ?? '-'} km/h</b> (Gusts: <b>${cur.wind_gusts_kmh ?? '-'} km/h</b>) • Precip: <b>${cur.precipitation_mm ?? '-'} mm</b></p>
+          </div>
+          <div class="card">
+            <h3>NWS Active Alerts (${state}: ${alerts.length})</h3>
+            <ul>${alerts.slice(0, 5).map(a => `<li><b>${a.event}</b> (${a.severity}): ${a.headline}</li>`).join("") || "<li>No active alerts</li>"}</ul>
+          </div>
+          <div class="card">
+            <h3>USGS Seismic Hazards (${quakes.length})</h3>
+            <ul>${quakes.slice(0, 5).map(q => `<li><b>M${q.magnitude}</b> — ${q.place}</li>`).join("") || "<li>No recent events</li>"}</ul>
+          </div>`;
+      } catch (e) {
+        status.textContent = "Error: " + e.message;
+      }
+    }
+    document.getElementById("loadBtn").addEventListener("click", load);
+    load();
+  </script>
+</body>
+</html>
