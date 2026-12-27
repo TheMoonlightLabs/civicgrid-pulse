@@ -173,6 +173,33 @@ export async function fetchUsgsHazards(minMagRaw, limitRaw) {
   return payload;
 }
 
+export function escapeXml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function renderRssFeed(state, alerts, quakes) {
+  const items = [
+    ...alerts.slice(0, 10).map(
+      (a) => `<item><title>${escapeXml(`[NWS ${a.severity}] ${a.event}: ${a.areaDesc}`)}</title><description>${escapeXml(a.headline)}</description><guid isPermaLink="false">${escapeXml(a.id || a.headline)}</guid><pubDate>${new Date(a.effective || Date.now()).toUTCString()}</pubDate></item>`
+    ),
+    ...quakes.slice(0, 5).map(
+      (q) => `<item><title>${escapeXml(`[USGS M${q.magnitude}] ${q.place}`)}</title><link>${escapeXml(q.url || "https://earthquake.usgs.gov")}</link><guid isPermaLink="false">${escapeXml(q.id || q.place)}</guid><pubDate>${new Date(q.time || Date.now()).toUTCString()}</pubDate></item>`
+    ),
+  ].join("");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<title>CivicGrid Pulse — ${escapeXml(state)} Alerts &amp; Hazards</title>
+<link>https://an-lin-civicgrid-pulse.moonlightlabs.workers.dev/</link>
+<description>Live US NWS severe weather alerts &amp; USGS seismic hazards with SHA-256 provenance.</description>
+${items}
+</channel></rss>`;
+}
+
 function renderHtmlLanding() {
   return `<!doctype html>
 <html lang="en">
@@ -259,6 +286,24 @@ export default {
           url.searchParams.get("limit")
         );
         return jsonResponse({ ok: true, ...data });
+      }
+
+      if (path === "/rss.xml") {
+        const state = (url.searchParams.get("state") || "WA").trim().toUpperCase();
+        const [alertsRes, hazardsRes] = await Promise.allSettled([
+          fetchNwsAlerts(state),
+          fetchUsgsHazards(url.searchParams.get("min_magnitude"), 5),
+        ]);
+        const alerts = alertsRes.status === "fulfilled" ? alertsRes.value.alerts : [];
+        const quakes = hazardsRes.status === "fulfilled" ? hazardsRes.value.events : [];
+        return new Response(renderRssFeed(state, alerts, quakes), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/rss+xml; charset=utf-8",
+            "Cache-Control": "public, max-age=120",
+            ...CORS_HEADERS,
+          },
+        });
       }
 
       if (path === "/api/pulse") {
